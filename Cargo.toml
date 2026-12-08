@@ -1,0 +1,20 @@
+[package]
+name = "ysf"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "~4.4", features = ["derive"] }
+tar = "0.4"
+argon2 = "0.5"
+chacha20poly1305 = { version = "0.10", features = ["stream"] }
+rpassword = "7"
+sha2 = "0.10"
+hkdf = "0.12"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+zstd = { version = "0.13", features = ["zstdmt"] }
+
+[profile.release]
+opt-level = 3
+lto = true

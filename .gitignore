@@ -1,0 +1,4 @@
+/target
+*.ysf-part
+.ysf-recv-state
+.ysf-tmp-*
