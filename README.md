@@ -4,6 +4,10 @@ Pack a file or folder into one `.ysf`, or stream it straight to another computer
 over an encrypted connection. Small, fast, and deliberately boring: zstd + tar,
 a one-time code, and no accounts.
 
+> **Status: pre-1.0.** The container and transfer formats can still change
+> between releases, both sides of a transfer must run the same version, and the
+> cryptography has not been independently audited. See [SECURITY.md](SECURITY.md).
+
 ```
 ysf pack ./game              # -> game.ysf (or one line of text with --text)
 ysf unpack game.ysf          # -> ./game
@@ -22,11 +26,14 @@ Comes with:
 
 ## Build
 
-Rust 1.75+ and a C toolchain (for zstd).
+Rust 1.78+ and a C toolchain (for zstd).
 
 ```
 cargo build --release
 ./target/release/ysf --help
+
+# or put it on your PATH
+cargo install --path .
 ```
 
 ## Sending directly
@@ -114,6 +121,8 @@ privacy check: it runs the real binary through a recording relay and asserts the
 plaintext never appears in the forwarded bytes. The smoke test covers pack/unpack
 in every mode, split and delta round-trips, direct transfer, relay transfer, the
 LAN fast path, relay restart resume, and the traversal/output guards.
+
+CI runs `cargo test` on Linux, Windows, and macOS, and the smoke test on Linux.
 
 ## License
 

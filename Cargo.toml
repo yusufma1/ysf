@@ -2,6 +2,12 @@
 name = "ysf"
 version = "0.2.0"
 edition = "2021"
+rust-version = "1.78"
+description = "Pack files into one line of text, and send them end-to-end encrypted with no accounts"
+license = "MIT"
+readme = "README.md"
+keywords = ["file-transfer", "encryption", "compression", "cli", "relay"]
+categories = ["command-line-utilities", "network-programming", "cryptography"]
 
 [dependencies]
 anyhow = "1"

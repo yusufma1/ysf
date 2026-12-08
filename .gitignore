@@ -2,3 +2,10 @@
 *.ysf-part
 .ysf-recv-state
 .ysf-tmp-*
+
+# OS / editor junk
+.DS_Store
+Thumbs.db
+*.swp
+*.tmp
+.env
