@@ -264,17 +264,26 @@ fn handshake_server<S: Read + Write>(mut s: S, base: &[u8; 32]) -> Result<Secure
     Ok(c)
 }
 
-fn tcp_connect(addr: &str) -> Result<TcpStream> {
+fn tcp_connect_timeout(addr: &str, timeout: Duration) -> Result<TcpStream> {
     let a = addr.to_socket_addrs().context("bad address")?.next().context("bad address")?;
-    let s = TcpStream::connect_timeout(&a, Duration::from_secs(10)).context("cannot reach the other computer")?;
+    let s = TcpStream::connect_timeout(&a, timeout).context("cannot reach the other computer")?;
     s.set_nodelay(true)?;
     s.set_read_timeout(Some(Duration::from_secs(30)))?;
     s.set_write_timeout(Some(Duration::from_secs(30)))?;
     Ok(s)
 }
 
+fn tcp_connect(addr: &str) -> Result<TcpStream> {
+    tcp_connect_timeout(addr, Duration::from_secs(10))
+}
+
 fn connect_direct(addr: &str, base: &[u8; 32]) -> Result<Conn> {
     handshake_client(tcp_connect(addr)?, base)
+}
+
+/// A hint is best-effort: try it briefly, then take the relay path.
+fn connect_hint(addr: &str, base: &[u8; 32]) -> Result<Conn> {
+    handshake_client(tcp_connect_timeout(addr, Duration::from_secs(2))?, base)
 }
 
 // ---------- relay client ----------
@@ -315,7 +324,7 @@ impl Target {
 /// Open the metadata connection, preferring a direct hint when the link has one.
 fn open_first(target: &Target, base: &[u8; 32]) -> Result<(Target, Conn)> {
     if let Target::Relay { relay, room, hint: Some(h) } = target {
-        if let Ok(c) = connect_direct(h, base) {
+        if let Ok(c) = connect_hint(h, base) {
             return Ok((Target::Direct(h.clone()), c));
         }
         let c = handshake_client(relay_open(relay, room, RELAY_RECEIVER, 0)?, base)?;
@@ -500,9 +509,11 @@ fn local_ip() -> String {
         .unwrap_or_else(|_| "<this-computer's-IP>".to_string())
 }
 
-fn serve_conn(s: TcpStream, base: [u8; 32], files: &[Served], once: bool) -> Result<()> {
+fn serve_conn(s: TcpStream, base: [u8; 32], files: &[Served], once: bool, wait: Duration) -> Result<()> {
     s.set_nodelay(true)?;
-    s.set_read_timeout(Some(Duration::from_secs(15)))?;
+    // How long we wait for the peer to open the encrypted handshake. Direct
+    // clients connect immediately; a relay stream can sit in the pairing table.
+    s.set_read_timeout(Some(wait))?;
     s.set_write_timeout(Some(Duration::from_secs(60)))?;
 
     let mut c = handshake_server(s, &base)?;
@@ -568,6 +579,21 @@ fn serve_conn(s: TcpStream, base: [u8; 32], files: &[Served], once: bool) -> Res
     }
 }
 
+fn serve_direct(listener: TcpListener, files: Arc<Vec<Served>>, base: [u8; 32], once: bool) {
+    for conn in listener.incoming() {
+        let Ok(s) = conn else { continue };
+        let files = files.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = serve_conn(s, base, &files, once, Duration::from_secs(15)) {
+                let msg = e.to_string();
+                if msg.contains("authentication failed") || msg.contains("bad hello") {
+                    eprintln!("Rejected a connection with the wrong code.");
+                }
+            }
+        });
+    }
+}
+
 pub fn send(path: &Path, port: u16, once: bool, relay: Option<String>, streams: usize) -> Result<()> {
     let files = Arc::new(scan(collect(path)?)?);
     let total: u64 = files.iter().map(|e| e.size).sum();
@@ -576,12 +602,32 @@ pub fn send(path: &Path, port: u16, once: bool, relay: Option<String>, streams: 
 
     if let Some(relay) = relay {
         let room = room_new();
+        // A LAN fast path is optional: bind a local port (unless --port 0) and
+        // advertise it in the link. Receivers on the same network skip the relay.
+        let listener = if port == 0 { None } else { TcpListener::bind(("0.0.0.0", port)).ok() };
+        let listener_port = listener.as_ref().and_then(|l| l.local_addr().ok()).map(|a| a.port());
+        let ip = local_ip();
+        let hint = match (listener_port, ip.starts_with('<')) {
+            (Some(p), false) => Some(format!("{ip}:{p}")),
+            _ => None,
+        };
+        if let Some(l) = listener {
+            let files = files.clone();
+            std::thread::spawn(move || serve_direct(l, files, base, once));
+        }
         println!("Ready to send {} file(s), {} in total.", files.len(), human(total as f64));
         println!("Send this link to the other person (treat it like a password):\n");
-        println!("  {}\n", relay_link(&relay, &room, &code, None));
+        println!("  {}\n", relay_link(&relay, &room, &code, hint.as_deref()));
         println!("They run:  ysf receive <the link>\n");
         println!("The relay only forwards encrypted bytes; it cannot read your files.");
         println!("No port forwarding needed: both sides connect out. Keep this window open. Ctrl+C to stop.");
+        if hint.is_some() {
+            println!("The link also carries a local address: on the same network, the relay is skipped.");
+        } else if port == 0 {
+            println!("(LAN fast path disabled: --port 0.)");
+        } else {
+            println!("(No LAN fast path: port {port} is busy or no local address was found.)");
+        }
         let n = streams.clamp(1, 32);
         let mut handles = Vec::new();
         for i in 0..n {
@@ -596,7 +642,7 @@ pub fn send(path: &Path, port: u16, once: bool, relay: Option<String>, streams: 
                         continue;
                     }
                 };
-                if let Err(e) = serve_conn(s, base, &files, once) {
+                if let Err(e) = serve_conn(s, base, &files, once, Duration::from_secs(300)) {
                     let msg = e.to_string();
                     if msg.contains("authentication failed") || msg.contains("bad hello") {
                         eprintln!("Rejected a connection with the wrong code.");
@@ -624,18 +670,7 @@ pub fn send(path: &Path, port: u16, once: bool, relay: Option<String>, streams: 
     );
     println!("Everything is encrypted end to end. The receiver only downloads the pieces it does not already have.");
     println!("For a computer outside your network, use a relay (ysf send --relay HOST:PORT) or a VPN. Ctrl+C to stop.");
-    for conn in listener.incoming() {
-        let Ok(s) = conn else { continue };
-        let files = files.clone();
-        std::thread::spawn(move || {
-            if let Err(e) = serve_conn(s, base, &files, once) {
-                let msg = e.to_string();
-                if msg.contains("authentication failed") || msg.contains("bad hello") {
-                    eprintln!("Rejected a connection with the wrong code.");
-                }
-            }
-        });
-    }
+    serve_direct(listener, files, base, once);
     Ok(())
 }
 

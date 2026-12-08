@@ -106,6 +106,7 @@ enum Cmd {
     /// Send a file or folder directly to another computer (encrypted, needs a one-time code)
     Send {
         path: PathBuf,
+        /// Direct port to listen on; in relay mode this is the optional LAN fast path (0 disables it)
         #[arg(long, default_value_t = 7777)]
         port: u16,
         /// Stop after one receiver has finished

@@ -1,6 +1,5 @@
 [Unit]
 Description=ysf rendezvous relay
-Documentation=https://github.com/example/ysf
 After=network-online.target
 Wants=network-online.target
 

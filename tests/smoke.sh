@@ -119,6 +119,27 @@ kill "$RLPID" 2>/dev/null || true
 diff -r net_src out_relay/net_src || fail "relay transfer"
 ok "relay transfer"
 
+# --- LAN fast path: the link's ?direct= hint works even with the relay gone ---
+RP3=$((P + 3))
+LP=$((P + 4))
+"$BIN" relay --listen "127.0.0.1:$RP3" >relay3.log 2>&1 &
+RLPID=$!
+sleep 0.4
+"$BIN" send net_src --relay "127.0.0.1:$RP3" --port "$LP" > send_hint.log 2>&1 &
+SPID=$!
+LINK=$(wait_link send_hint.log) || { cat send_hint.log; fail "no hint link"; }
+case "$LINK" in
+    *"?direct="*) ;;
+    *) fail "relay link has no direct hint: $LINK" ;;
+esac
+kill -9 "$RLPID" 2>/dev/null || true
+wait "$RLPID" 2>/dev/null || true
+sleep 0.3
+"$BIN" receive "$LINK" -d out_hint --streams 2 >recv_hint.log 2>&1
+kill "$SPID" 2>/dev/null || true
+diff -r net_src out_hint/net_src || fail "LAN hint transfer"
+ok "LAN hint with relay down"
+
 # --- relay restart mid-transfer --------------------------------------------
 head -c 33554432 /dev/urandom > big.bin
 RP2=$((P + 2))

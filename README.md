@@ -63,7 +63,9 @@ ysf receive 'ysf://vps.example:9000/ROOM/CODE'
 
 Both clients connect **out** to the relay. No port forwarding, no public IP on
 either side. The relay forwards encrypted bytes and cannot read the files or the
-code. See [docs/relay.md](docs/relay.md) for deployment, limits, and the wire
+code. If both computers are on the same network, the link's direct hint is tried
+first and the relay is skipped; `--port 0` disables that fast path.
+See [docs/relay.md](docs/relay.md) for deployment, limits, and the wire
 protocol.
 
 `YSF_RELAY=vps.example:9000` sets a default relay so you can omit `--relay`.

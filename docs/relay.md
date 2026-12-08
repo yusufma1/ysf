@@ -93,6 +93,19 @@ and so on. Clients register 8 streams by default (`ysf send --streams N`), and
 the receiver uses up to 8 parallel connections. Extra idle streams expire after
 the TTL, so a receiver that uses fewer streams does not permanently hold slots.
 
+### Direct hint
+
+Relay links may carry a LAN fast path:
+
+```
+ysf://relay:9000/ROOM/CODE?direct=192.168.1.5:7777
+```
+
+The sender advertises it when it could bind `--port` (default 7777, `0` turns it
+off). The receiver tries the hinted address first with a 2-second budget, and if
+the encrypted handshake does not complete, it falls back to the relay. The hint
+is ordinary direct mode: same handshake, same code, no extra trust in the relay.
+
 ## Wire protocol
 
 Client to relay, one newline-terminated line, ASCII:
