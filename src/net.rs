@@ -376,6 +376,7 @@ struct Entry {
     size: u64,
     mode: u32,
     mtime: u64,
+    dir: bool,
 }
 
 fn walk(dir: &Path, prefix: &str, out: &mut Vec<Entry>) -> Result<()> {
@@ -385,10 +386,12 @@ fn walk(dir: &Path, prefix: &str, out: &mut Vec<Entry>) -> Result<()> {
         let name = k.file_name().to_string_lossy().into_owned();
         let md = fs::symlink_metadata(k.path())?;
         if md.is_dir() {
+            let (mode, mtime) = crate::delta::meta(&md);
+            out.push(Entry { rel: format!("{prefix}/{name}"), path: k.path(), size: 0, mode, mtime, dir: true });
             walk(&k.path(), &format!("{prefix}/{name}"), out)?;
         } else if md.is_file() {
             let (mode, mtime) = crate::delta::meta(&md);
-            out.push(Entry { rel: format!("{prefix}/{name}"), path: k.path(), size: md.len(), mode, mtime });
+            out.push(Entry { rel: format!("{prefix}/{name}"), path: k.path(), size: md.len(), mode, mtime, dir: false });
         }
     }
     Ok(())
@@ -401,8 +404,13 @@ fn collect(p: &Path) -> Result<Vec<Entry>> {
     if abs.is_file() {
         let md = fs::metadata(&abs)?;
         let (mode, mtime) = crate::delta::meta(&md);
-        v.push(Entry { rel: name, path: abs, size: md.len(), mode, mtime });
+        v.push(Entry { rel: name, path: abs, size: md.len(), mode, mtime, dir: false });
     } else {
+        // Send the root itself too: otherwise an empty folder would arrive as
+        // nothing at all, and an empty subfolder would silently disappear.
+        let md = fs::symlink_metadata(&abs)?;
+        let (mode, mtime) = crate::delta::meta(&md);
+        v.push(Entry { rel: name.clone(), path: abs.clone(), size: 0, mode, mtime, dir: true });
         walk(&abs, &name, &mut v)?;
     }
     Ok(v)
@@ -417,6 +425,7 @@ struct Served {
     mtime: u64,
     chunks: Vec<(Hash, u32)>,
     offs: Vec<u64>,
+    dir: bool,
 }
 
 fn offsets(chunks: &[(Hash, u32)]) -> Vec<u64> {
@@ -437,9 +446,13 @@ fn scan(files: Vec<Entry>) -> Result<Vec<Served>> {
     let mut cache = commons::Cache::load();
     let mut out = Vec::new();
     for e in files {
+        if e.dir {
+            out.push(Served { rel: e.rel, path: e.path, size: 0, mode: e.mode, mtime: e.mtime, chunks: Vec::new(), offs: Vec::new(), dir: true });
+            continue;
+        }
         let chunks = cache.chunks(&e.path, &prog)?;
         let offs = offsets(&chunks);
-        out.push(Served { rel: e.rel, path: e.path, size: e.size, mode: e.mode, mtime: e.mtime, chunks, offs });
+        out.push(Served { rel: e.rel, path: e.path, size: e.size, mode: e.mode, mtime: e.mtime, chunks, offs, dir: false });
     }
     prog.finish();
     cache.save();
@@ -447,7 +460,11 @@ fn scan(files: Vec<Entry>) -> Result<Vec<Served>> {
 }
 
 /// Bumped whenever the wire manifest changes; the receiver refuses unknown versions.
-const MANIFEST_VERSION: u8 = 2;
+const MANIFEST_VERSION: u8 = 3;
+/// Directory marker in the manifest's mode field. Real permission bits never
+/// use the top bit, so this cannot collide with a regular file or a symlink.
+const MODE_DIR: u32 = 0x8000_0000;
+const MODE_PERM: u32 = 0o7777;
 
 fn manifest_bytes(files: &[Served]) -> Vec<u8> {
     let mut v = vec![R_LIST, MANIFEST_VERSION];
@@ -456,7 +473,7 @@ fn manifest_bytes(files: &[Served]) -> Vec<u8> {
         v.extend((e.rel.len() as u16).to_be_bytes());
         v.extend(e.rel.as_bytes());
         v.extend(e.size.to_be_bytes());
-        v.extend(e.mode.to_be_bytes());
+        v.extend((e.mode & MODE_PERM | if e.dir { MODE_DIR } else { 0 }).to_be_bytes());
         v.extend(e.mtime.to_be_bytes());
         v.extend((e.chunks.len() as u32).to_be_bytes());
     }
@@ -684,6 +701,7 @@ struct FileState {
     chunks: Vec<(Hash, u32)>,
     offs: Vec<u64>,
     part: Option<File>,
+    dir: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -819,7 +837,9 @@ pub fn receive(target: Target, code: &str, dest: &Path, streams: usize, from: Ve
             bail!("the recipe for {rel} does not add up");
         }
         let offs = offsets(&chunks);
-        files.push(FileState { rel: rel.clone(), size: *size, mode: *mode, mtime: *mtime, chunks, offs, part: None });
+        let dir = mode & MODE_DIR != 0;
+        let mode = mode & MODE_PERM;
+        files.push(FileState { rel: rel.clone(), size: *size, mode, mtime: *mtime, chunks, offs, part: None, dir });
     }
     let _ = c0.send(&[T_BYE]);
     drop(c0);
@@ -856,6 +876,18 @@ pub fn receive(target: Target, code: &str, dest: &Path, streams: usize, from: Ve
 
     for (i, f) in files.iter_mut().enumerate() {
         let fin = dest.join(&f.rel);
+        if f.dir {
+            if let Ok(md) = fs::symlink_metadata(&fin) {
+                if md.file_type().is_symlink() {
+                    bail!("refusing to write through a symlink at {}", fin.display());
+                }
+                if !md.is_dir() {
+                    bail!("{} already exists and is not a folder", fin.display());
+                }
+            }
+            fs::create_dir_all(&fin)?;
+            continue;
+        }
         if let Ok(md) = fs::symlink_metadata(&fin) {
             if md.file_type().is_symlink() {
                 bail!("refusing to write through a symlink at {}", fin.display());
@@ -1016,6 +1048,10 @@ pub fn receive(target: Target, code: &str, dest: &Path, streams: usize, from: Ve
     let Shared { files, .. } = sh;
     for f in &files {
         let fin = dest.join(&f.rel);
+        if f.dir {
+            crate::delta::apply_meta(&fin, f.mode, f.mtime, None);
+            continue;
+        }
         if f.size > 0 {
             let part = part_path(&fin);
             if part.exists() {
@@ -1085,20 +1121,37 @@ mod tests {
 
     #[test]
     fn manifest_round_trips_and_rejects_traversal() {
-        let files = vec![Served {
-            rel: "proj/a.txt".into(),
-            path: PathBuf::from("/nonexistent"),
-            size: 3,
-            mode: 0o644,
-            mtime: 1234,
-            chunks: vec![([7u8; 32], 3)],
-            offs: vec![0],
-        }];
+        let files = vec![
+            Served {
+                rel: "proj/a.txt".into(),
+                path: PathBuf::from("/nonexistent"),
+                size: 3,
+                mode: 0o644,
+                mtime: 1234,
+                chunks: vec![([7u8; 32], 3)],
+                offs: vec![0],
+                dir: false,
+            },
+            Served {
+                rel: "proj/empty".into(),
+                path: PathBuf::from("/nonexistent"),
+                size: 0,
+                mode: 0o755,
+                mtime: 99,
+                chunks: Vec::new(),
+                offs: Vec::new(),
+                dir: true,
+            },
+        ];
         let m = manifest_bytes(&files);
         let back = parse_manifest(&m).unwrap();
-        assert_eq!(back.len(), 1);
+        assert_eq!(back.len(), 2);
         assert_eq!(back[0].0, "proj/a.txt");
         assert_eq!((back[0].1, back[0].2, back[0].3, back[0].4), (3, 0o644, 1234, 1));
+        assert_eq!(back[1].0, "proj/empty");
+        assert_eq!(back[1].1, 0);
+        assert_eq!(back[1].2 & MODE_DIR, MODE_DIR);
+        assert_eq!(back[1].2 & MODE_PERM, 0o755);
 
         let mut evil = manifest_bytes(&[]);
         evil.truncate(2);

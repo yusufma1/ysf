@@ -214,9 +214,19 @@ fn run_unpack<R: Read>(r: R, dest: &Path) -> Result<()> {
     z.window_log_max(27)?;
     let mut archive = tar::Archive::new(z);
     std::fs::create_dir_all(dest)?;
+    let mut skipped = 0usize;
     for entry in archive.entries()? {
         let mut entry = entry?;
-        entry.unpack_in(dest).context("unpack failed (wrong password, or data corrupted or incomplete)")?;
+        // `unpack_in` returns false for entries that try to escape the
+        // destination (absolute paths, `..`, symlinked parents). Dropping them
+        // is correct, but staying silent would make a tampered archive look
+        // like a clean extraction.
+        if !entry.unpack_in(dest).context("unpack failed (wrong password, or data corrupted or incomplete)")? {
+            skipped += 1;
+        }
+    }
+    if skipped > 0 {
+        eprintln!("Warning: skipped {skipped} unsafe archive entr{} that pointed outside the destination.", if skipped == 1 { "y" } else { "ies" });
     }
     // tar stops at its end marker; read the rest so the checksums get verified.
     std::io::copy(&mut archive.into_inner(), &mut std::io::sink()).context("check failed: wrong password, or the data is corrupted or incomplete")?;
@@ -303,6 +313,9 @@ fn pack(
     use_commons: bool,
 ) -> Result<()> {
     let level = if max { 19 } else { level };
+    if !(1..=22).contains(&level) {
+        bail!("--level must be between 1 and 22 (got {level})");
+    }
     let mut roots = base;
     if use_commons {
         roots.extend(commons::roots());
@@ -405,6 +418,22 @@ impl Drop for TempDir {
     }
 }
 
+/// Remove a destination folder that this run created, if unpacking fails
+/// before it holds anything. Without this a bad archive leaves an empty
+/// directory behind even though nothing was extracted.
+struct FreshDest {
+    path: PathBuf,
+    existed: bool,
+    armed: bool,
+}
+impl Drop for FreshDest {
+    fn drop(&mut self) {
+        if self.armed && !self.existed {
+            let _ = std::fs::remove_dir(&self.path);
+        }
+    }
+}
+
 fn move_into(temp: &Path, dest: &Path, force: bool) -> Result<()> {
     let entries: Vec<_> = std::fs::read_dir(temp)?.collect::<std::io::Result<Vec<_>>>()?;
     for e in &entries {
@@ -476,7 +505,9 @@ fn unpack(input: PathBuf, dest: PathBuf, force: bool, delete_parts: bool, base: 
         roots.extend(commons::roots());
     }
     let base: Option<&[PathBuf]> = if roots.is_empty() { None } else { Some(&roots) };
+    let existed = dest.exists();
     std::fs::create_dir_all(&dest)?;
+    let mut fresh = FreshDest { path: dest.clone(), existed, armed: true };
     let temp = TempDir(dest.join(format!(".ysf-tmp-{}", std::process::id())));
     std::fs::create_dir_all(&temp.0)?;
     if input.is_dir() {
@@ -492,6 +523,7 @@ fn unpack(input: PathBuf, dest: PathBuf, force: bool, delete_parts: bool, base: 
         std::io::copy(&mut br, &mut std::io::sink()).with_context(|| format!("a part is damaged. Run `ysf verify {}` to find it", input.display()))?;
         move_into(&temp.0, &dest, force)?;
         prog.finish();
+        fresh.armed = false;
         println!("Unpacked -> {}", dest.display());
         return Ok(());
     }
@@ -511,6 +543,7 @@ fn unpack(input: PathBuf, dest: PathBuf, force: bool, delete_parts: bool, base: 
     }
     move_into(&temp.0, &dest, force)?;
     prog.finish();
+    fresh.armed = false;
     println!("Unpacked -> {}", dest.display());
     Ok(())
 }
