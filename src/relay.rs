@@ -32,6 +32,8 @@ const MAX_WAITING_PER_IP: usize = 32;
 const WAIT_TTL: Duration = Duration::from_secs(120);
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_HELLO: usize = 96;
+/// Hard ceiling on live sockets, so a flood cannot exhaust memory/threads.
+const MAX_CONNECTIONS: usize = 1024;
 /// Refuse absurd room names early; real ones are 24 characters.
 const ROOM_LEN: usize = 24;
 const ALPHA: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -293,6 +295,7 @@ pub fn serve(listen: &str) -> Result<()> {
 
     let state = Arc::new(Mutex::new(State::new()));
     let stats = Arc::new(AtomicU64::new(0));
+    let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
     {
         let state = state.clone();
@@ -305,10 +308,17 @@ pub fn serve(listen: &str) -> Result<()> {
 
     for conn in listener.incoming() {
         let Ok(s) = conn else { continue };
+        if active.fetch_add(1, Ordering::Relaxed) >= MAX_CONNECTIONS {
+            active.fetch_sub(1, Ordering::Relaxed);
+            eprintln!("relay: at the connection limit, dropping a new connection");
+            continue;
+        }
         let state = state.clone();
         let stats = stats.clone();
+        let active = active.clone();
         std::thread::spawn(move || {
             handle(s, state, stats);
+            active.fetch_sub(1, Ordering::Relaxed);
         });
     }
     Ok(())

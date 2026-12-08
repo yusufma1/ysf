@@ -84,6 +84,7 @@ Do not publish a relay link publicly: the code in the link is the key.
 | Streams per room | 64 waiting, index 0–63 |
 | Rooms | 4096 waiting at once |
 | Waiting per IP | 32 |
+| Live sockets | 1024 |
 | Unpaired TTL | 120 s |
 | Hello read timeout | 10 s |
 | Logging | rejections and startup only; no room names |

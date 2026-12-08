@@ -109,9 +109,11 @@ cargo test
 bash tests/smoke.sh target/debug/ysf
 ```
 
-The smoke test covers pack/unpack in every mode, split and delta round-trips,
-direct transfer, relay transfer, relay restart resume, and the traversal/output
-guards.
+`cargo test` covers the parsers, the handshake, split names, and an end-to-end
+privacy check: it runs the real binary through a recording relay and asserts the
+plaintext never appears in the forwarded bytes. The smoke test covers pack/unpack
+in every mode, split and delta round-trips, direct transfer, relay transfer, the
+LAN fast path, relay restart resume, and the traversal/output guards.
 
 ## License
 

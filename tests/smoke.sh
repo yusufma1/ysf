@@ -30,6 +30,7 @@ wait_link() {
 # A source tree with a file, an executable, a symlink, and binary noise.
 mkdir -p "$T/src/sub"
 printf 'hello world\n' > "$T/src/a.txt"
+printf 'SMOKE-PRIVATE-MARKER-9f3c1a\n' > "$T/src/secret.txt"
 printf '#!/bin/sh\necho hi\n' > "$T/src/run.sh"
 chmod 755 "$T/src/run.sh"
 head -c 120000 /dev/urandom > "$T/src/sub/b.bin"
@@ -139,6 +140,11 @@ sleep 0.3
 kill "$SPID" 2>/dev/null || true
 diff -r net_src out_hint/net_src || fail "LAN hint transfer"
 ok "LAN hint with relay down"
+
+# --- the relay only sees ciphertext -----------------------------------------
+# Covered by `cargo test` (tests/relay_privacy.rs): it runs the real binary
+# through a recording relay and asserts the plaintext never appears.
+
 
 # --- relay restart mid-transfer --------------------------------------------
 head -c 33554432 /dev/urandom > big.bin
