@@ -6,7 +6,7 @@ rust-version = "1.78"
 description = "Pack files into one line of text, and send them end-to-end encrypted with no accounts"
 license = "MIT"
 readme = "README.md"
-repository = "https://github.com/Glay121212/ysf"
+repository = "https://github.com/yusufma1/ysf"
 keywords = ["file-transfer", "encryption", "compression", "cli", "relay"]
 categories = ["command-line-utilities", "network-programming", "cryptography"]
 
