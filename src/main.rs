@@ -135,6 +135,9 @@ enum Cmd {
         /// Do not use the folders registered with `ysf commons add`
         #[arg(long)]
         no_commons: bool,
+        /// Show what would be downloaded and what is already on this computer, then stop
+        #[arg(long)]
+        preview: bool,
     },
     /// Manage the folders whose pieces are reused when you receive something
     Commons {
@@ -558,7 +561,7 @@ fn main() -> Result<()> {
             let relay = relay.or_else(|| std::env::var("YSF_RELAY").ok().filter(|s| !s.is_empty()));
             net::send(&path, port, once, relay, streams)
         }
-        Cmd::Receive { link, code, dest, streams, from, no_commons } => {
+        Cmd::Receive { link, code, dest, streams, from, no_commons, preview } => {
             let (target, code) = if link.starts_with("ysf://") {
                 let l = net::parse_link(&link)?;
                 let t = match (l.relay, l.room) {
@@ -569,7 +572,7 @@ fn main() -> Result<()> {
             } else {
                 (net::Target::Direct(link), code.context("missing the code (or use the full ysf:// link)")?)
             };
-            net::receive(target, &code, &dest, streams, from, !no_commons)
+            net::receive(target, &code, &dest, streams, from, !no_commons, preview)
         }
         Cmd::Relay { listen } => relay::serve(&listen),
         Cmd::Commons { cmd } => match cmd {

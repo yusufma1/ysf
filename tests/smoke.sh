@@ -96,6 +96,10 @@ P=$((20000 + ($$ % 5000)))
 "$BIN" send net_src --port "$P" --once > send_direct.log 2>&1 &
 SPID=$!
 LINK=$(wait_link send_direct.log) || { cat send_direct.log; fail "no direct link"; }
+"$BIN" receive "$LINK" -d out_preview --preview --streams 4 >preview.log 2>&1 || { cat preview.log; fail "preview"; }
+grep -q "Would reuse" preview.log || { cat preview.log; fail "preview summary"; }
+[ ! -e out_preview ] || fail "preview wrote files"
+ok "preview writes nothing"
 "$BIN" receive "$LINK" -d out_direct --streams 4 >recv_direct.log 2>&1
 wait "$SPID" 2>/dev/null || true
 diff -r net_src out_direct/net_src || fail "direct transfer"

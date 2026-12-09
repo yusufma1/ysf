@@ -235,7 +235,11 @@ fn handshake_server<S: Read + Write>(mut s: S, base: &[u8; 32]) -> Result<Secure
         bail!("this client is not speaking the ysf protocol (or is too old)");
     }
     if head[4] != NET_VERSION {
-        bail!("the client uses an unsupported protocol version");
+        bail!(
+            "protocol version mismatch: the other side speaks v{}, this build speaks v{}. Update the older copy of ysf on both computers.",
+            head[4],
+            NET_VERSION
+        );
     }
     let mut cn = [0u8; 16];
     cn.copy_from_slice(&head[5..21]);
@@ -488,7 +492,7 @@ fn parse_manifest(m: &[u8]) -> Result<Vec<ManifestEntry>> {
         return Err(bad());
     }
     if m[1] != MANIFEST_VERSION {
-        bail!("the sender uses an incompatible ysf version (update both sides)");
+        bail!("the sender's file list is format v{}, this build understands v{}. Update the older copy of ysf on both computers.", m[1], MANIFEST_VERSION);
     }
     let n = u32::from_be_bytes(m[2..6].try_into().unwrap()) as usize;
     let mut pos = 6;
@@ -802,7 +806,7 @@ fn part_path(fin: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-pub fn receive(target: Target, code: &str, dest: &Path, streams: usize, from: Vec<PathBuf>, use_commons: bool) -> Result<()> {
+pub fn receive(target: Target, code: &str, dest: &Path, streams: usize, from: Vec<PathBuf>, use_commons: bool, preview: bool) -> Result<()> {
     let code = code_norm(code)?;
     let base = base_key(&code);
     let (target, mut c0) = open_first(&target, &base)?;
@@ -844,6 +848,49 @@ pub fn receive(target: Target, code: &str, dest: &Path, streams: usize, from: Ve
     let _ = c0.send(&[T_BYE]);
     drop(c0);
     let total: u64 = files.iter().map(|f| f.size).sum();
+
+    if preview {
+        let mut roots: Vec<PathBuf> = if use_commons { commons::roots() } else { Vec::new() };
+        roots.extend(from.clone());
+        let mut ix = if roots.is_empty() { None } else { Some(Index::build(&roots)?) };
+        if let Some(ix) = ix.as_ref() {
+            let (nf, nc) = ix.stats();
+            eprintln!("Looking through {nf} files ({nc} distinct pieces) on this computer for pieces you already have...");
+        }
+        let mut rows = Vec::with_capacity(files.len());
+        let mut have = 0u64;
+        let mut buf = Vec::new();
+        for f in &files {
+            let mut got = 0u64;
+            if let Some(ix) = ix.as_mut() {
+                for (h, l) in &f.chunks {
+                    if ix.fetch(h, *l, &mut buf)? {
+                        got += *l as u64;
+                    }
+                }
+            }
+            have += got;
+            rows.push((f.rel.clone(), f.size, got));
+        }
+        let need: u64 = total - have;
+        println!("This transfer: {} in {} file(s).", human(total as f64), files.iter().filter(|f| !f.dir).count());
+        let mut shown = 0;
+        for (rel, size, got) in &rows {
+            if *size == *got {
+                continue;
+            }
+            println!("  {}  reuse {}  download {}", rel, human(*got as f64), human((*size - *got) as f64));
+            shown += 1;
+            if shown == 20 {
+                println!("  ... and {} more file(s)", rows.iter().filter(|(_, s, g)| s != g).count() - shown);
+                break;
+            }
+        }
+        println!("Would reuse {} already on this computer, download {}.", human(have as f64), human(need as f64));
+        println!("Nothing was saved. The sender is still waiting: run the same command without --preview to download.");
+        return Ok(());
+    }
+
     fs::create_dir_all(dest)?;
 
     // resume state
@@ -1164,5 +1211,15 @@ mod tests {
         evil.extend(0u64.to_be_bytes());
         evil.extend(0u32.to_be_bytes());
         assert!(parse_manifest(&evil).is_err());
+    }
+
+    #[test]
+    fn version_mismatch_says_both_versions() {
+        let mut m = manifest_bytes(&[]);
+        m[1] = MANIFEST_VERSION + 1;
+        let err = parse_manifest(&m).unwrap_err().to_string();
+        assert!(err.contains(&format!("v{}", MANIFEST_VERSION + 1)), "{err}");
+        assert!(err.contains(&format!("v{MANIFEST_VERSION}")), "{err}");
+        assert!(err.contains("Update"), "{err}");
     }
 }

@@ -23,6 +23,8 @@ Comes with:
 - **Commons**: register big folders once; their pieces are reused automatically.
 - **Resume**: interrupted transfers continue; completed pieces are journaled.
 - **Relay** (`ysf relay`): both sides dial out, so no port forwarding is needed.
+- **Preview** (`--preview`): shows what would transfer and what is already on this
+  computer, then stops without writing anything.
 
 ## Build
 
@@ -89,13 +91,19 @@ YSF5 | flags | [encryption] | [zstd] | [delta] | tar
 - `--text` is the same bytes encoded as base85; it decodes to the identical
   binary.
 
+The full wire format (handshake, framing, message types, manifest, container,
+split folder) is documented in [docs/protocol.md](docs/protocol.md).
+
 This is pre-1.0: the container and transfer formats can still change between
 releases. Both sides of a transfer must run the same version.
 
 ## Security model, briefly
 
-- The 16-character code is 80 bits of entropy and **is** the encryption key
-  material. Share it over a channel you trust; treat it like a password.
+- The 16-character code carries 80 bits of randomness and acts as the shared
+  secret that authenticates the handshake. It is never sent over the wire, and it
+  is not used directly as the cipher key: both sides derive fresh session keys
+  from it together with ephemeral X25519 values. Share it over a channel you
+  trust; treat it like a password.
 - The direct handshake is ephemeral X25519, mixed with the code through HKDF and
   bound to both nonces and public keys. That gives forward secrecy: recorded
   traffic cannot be decrypted later without the ephemeral keys.
@@ -123,6 +131,12 @@ in every mode, split and delta round-trips, direct transfer, relay transfer, the
 LAN fast path, relay restart resume, and the traversal/output guards.
 
 CI runs `cargo test` on Linux, Windows, and macOS, and the smoke test on Linux.
+
+`tests/unpack_robustness.rs` mutates real archives (bit flips, truncation,
+inserted junk) and feeds 240 of them back through `ysf unpack`, asserting each
+one ends in a clean error instead of a panic or an abort. It runs with
+`cargo test`. Tagged releases also build prebuilt binaries through
+`.github/workflows/release.yml`.
 
 ## License
 
